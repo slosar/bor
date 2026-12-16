@@ -8,19 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
-import mimetypes
 import os
-import re
 import shutil
 import smtplib
 import tempfile
 from collections.abc import Callable
-from datetime import datetime
-from email import encoders
-from email.header import Header
-from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 from pathlib import Path
 
 from rich.text import Text
@@ -36,6 +29,12 @@ from textual.widgets.text_area import Edit, EditResult, Selection
 
 from bor.config import SmtpConfig, get_config, load_mailrc_aliases
 from bor.editing import copy_to_clipboard, kill_input_to_end, kill_text_line, normalize_newlines
+from bor.mail import (
+    bracketed_msgids,
+    build_message,
+    compose_references,
+    save_to_maildir,
+)
 from bor.mu import EmailAddress, EmailMessage
 from bor.tabs.base import BaseTab
 from bor.tabs.message_index import ConfirmBar
@@ -133,18 +132,6 @@ class AttachFilesFromDirectory(ComposeCommand):
     """Command to attach multiple files from a directory."""
 
     pass
-
-
-def _bracketed_msgids(value: str) -> list[str]:
-    """Return the Message-IDs in `value`, each in RFC 5322 `<id>` form.
-
-    Accepts a single bare or bracketed ID, or a References-style list
-    (`<a@x> <b@y>`, also without separating whitespace). mu and the message
-    parser hand us IDs without brackets, but In-Reply-To/References need them:
-    other mail clients, and mu itself, fail to thread replies otherwise.
-    """
-    ids = re.findall(r"<([^<>\s]+)>", value) or value.split()
-    return [f"<{mid.strip('<>')}>" for mid in ids if mid.strip("<>")]
 
 
 # Seconds before an unresponsive SMTP server is given up on
@@ -1632,11 +1619,11 @@ class ComposeWidget(BaseTab):
         body_input.text = normalize_newlines(full_msg.body_txt or "")
 
         # Keep the threading headers of a draft reply
-        in_reply_to = _bracketed_msgids(full_msg.in_reply_to or "")
+        in_reply_to = bracketed_msgids(full_msg.in_reply_to or "")
         self._draft_in_reply_to = in_reply_to[0] if in_reply_to else ""
         references: list[str] = []
         for value in full_msg.references or []:
-            for msgid in _bracketed_msgids(value):
+            for msgid in bracketed_msgids(value):
                 if msgid not in references:
                     references.append(msgid)
         self._draft_references = " ".join(references)
@@ -1681,75 +1668,6 @@ class ComposeWidget(BaseTab):
         moved = self.bor_app.mu.move(self.edit_draft.path, config.folders.trash)
         self._draft_deleted = bool(moved)
 
-    def _format_address(self, name: str, email_addr: str) -> str:
-        """
-        Format an email address with proper encoding for non-ASCII names.
-
-        Args:
-            name: Display name (may contain non-ASCII characters)
-            email_addr: Email address
-
-        Returns:
-            Properly formatted and encoded address string
-        """
-        if not name:
-            return email_addr
-
-        # Check if name contains non-ASCII characters
-        try:
-            name.encode("ascii")
-            # ASCII only - use simple formataddr
-            return email.utils.formataddr((name, email_addr))
-        except UnicodeEncodeError:
-            # Non-ASCII - encode the name using RFC 2047
-            encoded_name = Header(name, "utf-8").encode()
-            return f"{encoded_name} <{email_addr}>"
-
-    def _format_address_list(self, addresses: str) -> str:
-        """
-        Format a list of email addresses with proper encoding.
-
-        Args:
-            addresses: Comma-separated list of addresses (may be "Name <email>" or just "email")
-
-        Returns:
-            Properly formatted and encoded address list
-        """
-        if not addresses:
-            return ""
-
-        result = []
-        # Use email.utils.getaddresses which handles quoted strings and commas properly
-        parsed = email.utils.getaddresses([addresses])
-
-        for name, email_addr in parsed:
-            if email_addr:
-                result.append(self._format_address(name, email_addr))
-
-        return ", ".join(result)
-
-    @staticmethod
-    def _compose_references(reply_to: EmailMessage) -> str:
-        """
-        Build the References header value when replying to a message.
-
-        Args:
-            reply_to: Message being replied to
-
-        Returns:
-            Space-separated References header value (may be empty)
-        """
-        if not reply_to or not reply_to.msgid:
-            return ""
-
-        chain: list[str] = []
-        for value in [*(reply_to.references or []), reply_to.msgid]:
-            for msgid in _bracketed_msgids(value):
-                if msgid not in chain:
-                    chain.append(msgid)
-
-        return " ".join(chain)
-
     @staticmethod
     def _read_insert_file(path: Path) -> str:
         """Read text content from a file for insertion into the editor."""
@@ -1765,83 +1683,25 @@ class ComposeWidget(BaseTab):
         """
         config = get_config()
 
-        # Create message
-        if self.attachments:
-            msg = MIMEMultipart("mixed")
-        else:
-            msg = MIMEMultipart("alternative")
-
-        # Set headers - use formataddr for proper encoding of non-ASCII names
-        from bor import __version__
-
-        msg["From"] = self._format_address(config.identity.name, config.identity.email)
-        msg["To"] = self._format_address_list(self.query_one("#to-input", AddressInput).value)
-        msg["Subject"] = self.query_one("#subject-input", Input).value
-        msg["Date"] = email.utils.formatdate(localtime=True)
-        msg["Message-ID"] = email.utils.make_msgid()
-        msg["User-Agent"] = f"Bor/{__version__}"
-
-        cc = self.query_one("#cc-input", AddressInput).value
-        if cc:
-            msg["CC"] = self._format_address_list(cc)
-
-        bcc = self.query_one("#bcc-input", AddressInput).value
-        if bcc:
-            msg["BCC"] = self._format_address_list(bcc)
-
-        # Reply headers
-        in_reply_to, references = self._threading_headers()
-        if in_reply_to:
-            msg["In-Reply-To"] = in_reply_to
-        if references:
-            msg["References"] = references
-
-        # Add body
-        body = self.query_one("#body-input", ComposeTextArea).text
-        msg.attach(MIMEText(body, "plain", "utf-8"))
-
-        # Add attachments. A file that cannot be read raises, so the caller
-        # reports it instead of sending or saving the message without it.
-        for attachment_path in self.attachments:
-            msg.attach(self._attachment_part(attachment_path))
-
-        return msg
+        return build_message(
+            config.identity,
+            to=self.query_one("#to-input", AddressInput).value,
+            cc=self.query_one("#cc-input", AddressInput).value,
+            bcc=self.query_one("#bcc-input", AddressInput).value,
+            subject=self.query_one("#subject-input", Input).value,
+            body=self.query_one("#body-input", ComposeTextArea).text,
+            attachments=self.attachments,
+            threading=self._threading_headers(),
+        )
 
     def _threading_headers(self) -> tuple[str, str]:
         """Return the (In-Reply-To, References) values for this message."""
         if self.reply_to:
-            parent_ids = _bracketed_msgids(self.reply_to.msgid)
+            parent_ids = bracketed_msgids(self.reply_to.msgid)
             if parent_ids:
-                return parent_ids[0], self._compose_references(self.reply_to)
+                return parent_ids[0], compose_references(self.reply_to)
             return "", ""
         return self._draft_in_reply_to, self._draft_references
-
-    @staticmethod
-    def _attachment_part(path: Path) -> MIMEBase:
-        """Build the MIME part for an attached file.
-
-        The type is guessed from the file name so recipients can preview it,
-        and the name is passed as a header parameter so it is quoted, and
-        RFC 2231-encoded when not ASCII ("My Report.pdf", "Čestitka.pdf").
-
-        Raises:
-            OSError: If the file cannot be read.
-        """
-        try:
-            data = path.read_bytes()
-        except OSError as error:
-            raise OSError(f"Cannot read attachment {path}: {error.strerror or error}") from error
-
-        content_type, encoding = mimetypes.guess_type(path.name)
-        if content_type is None or encoding is not None:
-            content_type = "application/octet-stream"
-        maintype, subtype = content_type.split("/", 1)
-
-        part = MIMEBase(maintype, subtype, name=path.name)
-        part.set_payload(data)
-        encoders.encode_base64(part)
-        part.add_header("Content-Disposition", "attachment", filename=path.name)
-        return part
 
     async def _send_message(self) -> bool:
         """
@@ -1957,20 +1817,9 @@ class ComposeWidget(BaseTab):
             if msg is None:
                 msg = self._build_message()
 
-            root = self.bor_app.mu.get_root_maildir()
-            target_dir = Path(root) / folder.lstrip("/") / "cur"
-            target_dir.mkdir(parents=True, exist_ok=True)
-
-            # Generate maildir-style filename
-            timestamp = int(datetime.now().timestamp())
-            hostname = os.uname().nodename
-            filename = f"{timestamp}.{os.getpid()}.{hostname}:2,S"
-
-            target_path = target_dir / filename
-
-            with open(target_path, "w") as f:
-                f.write(msg.as_string())
-            self.bor_app.mu.queue_reindex(added=str(target_path))
+            save_to_maildir(
+                self.bor_app.mu, folder, msg, draft=folder == get_config().folders.drafts
+            )
             return True
         except Exception as e:
             self.notify(f"Error saving: {e}", severity="error", markup=False)

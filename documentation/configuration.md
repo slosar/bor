@@ -219,7 +219,7 @@ or, failing that, ImageMagick's `convert`.
 
 ### [llm]
 
-The LLM assistant (`Q` in the message index) uses any OpenAI-compatible chat API
+The LLM assistant (`Ctrl+A` in the message index) uses any OpenAI-compatible chat API
 with tool calling; the default is [OpenRouter](https://openrouter.ai). It needs
 the `openai` package: `pip install 'bormail[llm]'`.
 
@@ -239,16 +239,21 @@ base_url = "https://openrouter.ai/api/v1"
 # abbreviations, your roles, what your folders hold. Missing file = no notes.
 context_file = "~/.config/bor/llm.md"
 
-# Tool calls (searches and reads) allowed while answering one question
+# Tool calls allowed while answering one question
 max_tool_calls = 30
 
 # The question Ctrl+S in the message index asks about the marked messages
 summarize_prompt = "Summarize the marked messages and tell me which ones need a response from me."
 ```
 
-The model can only search and read mail: it cannot send, move, flag or change
-anything, and reading a message for it does not mark the message read. The text
-of the messages it reads is sent to the provider.
+The model can search and read mail and save new drafts in the configured Drafts
+folder. Reading preserves message flags. Use `u` in the index to open Drafts
+and review and send each message manually. The provider receives the text of
+messages the model reads. Local attachment contents go directly into the draft.
+
+The assistant can also write UTF-8 text to a path you name in your request.
+Direct message exports copy the rendered headers and bodies locally. The
+provider receives only the export status from that tool.
 
 Search quality depends a lot on the model knowing your vocabulary. A notes file
 such as

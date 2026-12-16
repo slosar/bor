@@ -532,17 +532,25 @@ class BorApp(App):
         widget = SyncWidget(self.config.sync.command)
         self.add_tab("Sync", widget)
 
-    def open_llm(self, question: str | None = None) -> None:
-        """Switch to the LLM tab (opening it if needed), optionally asking `question`."""
+    def open_llm(
+        self, question: str | None = None, *, attached_messages: list[EmailMessage] | None = None
+    ) -> None:
+        """Switch to the LLM tab, optionally asking a question or attaching messages."""
         from bor.tabs.llm import LLMWidget
 
+        if attached_messages is not None:
+            self.llm.attached_messages = attached_messages
+            if not attached_messages:
+                self.notify("No marked messages to attach.", markup=False)
         for tab_id, pane in self._tabs.items():
             for child in pane.walk_children():
                 if isinstance(child, LLMWidget):
                     self.query_one(BorTabbedContent).active = tab_id
                     self.call_later(self._focus_active_tab)
                     if question:
-                        child.ask(question)
+                        child.ask(question, use_attachments=False)
+                    elif attached_messages is not None:
+                        child.update_attachment_status()
                     return
         self.add_tab("LLM", LLMWidget(initial_question=question))
 

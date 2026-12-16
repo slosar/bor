@@ -169,7 +169,7 @@ class Conversation:
         self.extra_body = extra_body
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
 
-    async def ask(self, question: str) -> AsyncIterator[Event]:
+    async def ask(self, question: str, *, user_text: str = "") -> AsyncIterator[Event]:
         """Answer `question`, yielding events until a `TurnFinished`."""
         start = len(self.messages)
         self.messages.append({"role": "user", "content": question})
@@ -197,7 +197,9 @@ class Conversation:
                             )
                             continue
                         yield ToolStarted(call.name, call.arguments)
-                        result = await asyncio.to_thread(self.tools.run, call.name, call.arguments)
+                        result = await asyncio.to_thread(
+                            self.tools.run, call.name, call.arguments, user_text=user_text
+                        )
                         calls_made += 1
                         self.messages.append(
                             {"role": "tool", "tool_call_id": call.id, "content": result.content}

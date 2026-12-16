@@ -7,6 +7,8 @@ import json
 import sys
 import types
 from datetime import datetime
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -441,7 +443,7 @@ def _llm_tab(app):
     return app.query_one(LLMWidget)
 
 
-async def test_q_opens_one_llm_tab(tmp_path: Path) -> None:
+async def test_ctrl_a_opens_one_llm_tab(tmp_path: Path) -> None:
     with patch("bor.app.get_config", return_value=_llm_config(tmp_path)):
         with patch("bor.app.MuInterface", return_value=_index_mu()):
             from bor.app import BorApp
@@ -451,6 +453,8 @@ async def test_q_opens_one_llm_tab(tmp_path: Path) -> None:
             async with app.run_test() as pilot:
                 await _settle(pilot, app)
                 await pilot.press("q")
+                assert len(app.query(LLMWidget)) == 0
+                await pilot.press("ctrl+a")
                 await _settle(pilot, app)
                 assert isinstance(app.focused, QuestionInput)
 
@@ -459,11 +463,11 @@ async def test_q_opens_one_llm_tab(tmp_path: Path) -> None:
                 assert app.query_one("TabbedContent").active == "tab-0"
                 assert len(app.query(LLMWidget)) == 0
 
-                await pilot.press("q")
+                await pilot.press("ctrl+a")
                 await _settle(pilot, app)
                 app.action_switch_tab(0)
                 await _settle(pilot, app)
-                await pilot.press("q")
+                await pilot.press("ctrl+a")
                 await _settle(pilot, app)
                 assert len(app.query(LLMWidget)) == 1
                 assert app.query_one("TabbedContent").active != "tab-0"
@@ -481,7 +485,7 @@ async def test_question_is_answered_in_the_transcript(tmp_path: Path) -> None:
                 app = BorApp()
                 async with app.run_test() as pilot:
                     await _settle(pilot, app)
-                    await pilot.press("q")
+                    await pilot.press("ctrl+a")
                     await _settle(pilot, app)
                     await pilot.press(*"find [ext] mail", "enter")
                     await _settle(pilot, app)
@@ -549,22 +553,31 @@ async def test_ctrl_n_starts_a_new_conversation(tmp_path: Path) -> None:
                     await pilot.press(*"second", "enter")
                     await _settle(pilot, app)
                     # The new conversation does not carry the first question
-                    contents = [m["content"] for m in client.requests[1]["messages"]]
+                    contents = [
+                        m["content"] for m in client.requests[1]["messages"] if m["role"] == "user"
+                    ]
                     assert not any("first" in (c or "") for c in contents)
 
-                    # Esc with a conversation keeps the tab; after Ctrl+N it closes it
-                    await pilot.press("escape")
+                    # Switching to the index keeps the conversation.
+                    await pilot.press("alt+0")
                     await _settle(pilot, app)
                     assert app.query_one("TabbedContent").active == "tab-0"
                     assert len(app.query(LLMWidget)) == 1
-                    await pilot.press("q")
+                    await pilot.press("ctrl+a")
                     await _settle(pilot, app)
-                    await pilot.press("ctrl+n")
-                    await _settle(pilot, app)
+                    assert len(_llm_tab(app).query(Markdown)) == 1
+
+                    # Escape clears the completed conversation and closes the tab.
                     await pilot.press("escape")
                     await _settle(pilot, app)
                     assert app.query_one("TabbedContent").active == "tab-0"
                     assert len(app.query(LLMWidget)) == 0
+                    assert app.llm.transcript == []
+                    assert len(app.llm.conversation().messages) == 1
+                    assert app.llm.history == ["first", "second"]
+                    await pilot.press("ctrl+a")
+                    await _settle(pilot, app)
+                    assert len(_llm_tab(app).query(Markdown)) == 0
 
 
 async def test_esc_cancels_a_running_question(tmp_path: Path) -> None:
@@ -702,7 +715,7 @@ async def test_k_shows_the_llm_results_until_cleared(tmp_path: Path) -> None:
                     assert app.llm.results == ["id2@example.org", "id3@example.org"]
                     assert any(e.text.startswith('results: "Two [picked]"') for e in app.llm.transcript)
 
-                    await pilot.press("escape")  # back to the index
+                    await pilot.press("alt+0")
                     await _settle(pilot, app)
                     await pilot.press("k")
                     await _settle(pilot, app)
@@ -715,7 +728,7 @@ async def test_k_shows_the_llm_results_until_cleared(tmp_path: Path) -> None:
                     assert table.row_count == 2 and _status(app).startswith("LLM:")
 
                     # Leaving for another tab and coming back keeps the view
-                    await pilot.press("q")
+                    await pilot.press("ctrl+a")
                     await _settle(pilot, app)
                     # A new set from the model replaces the shown one
                     _llm_tab(app).ask("only the last")
@@ -811,6 +824,212 @@ async def test_ctrl_s_without_marks_uses_the_cursor_message(tmp_path: Path) -> N
                     assert "Marked messages: none" in sent
                     assert "Message under the cursor: m1 | 2025-03-01" in sent
                     assert sent.endswith("(Nothing is marked: use the message under the cursor.)")
+
+
+async def test_ctrl_d_attaches_a_snapshot_and_saves_separate_drafts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bor.app import BorApp
+    from bor.tabs.llm import QuestionInput
+    from bor.tabs.message_index import MessageIndexWidget
+
+    monkeypatch.chdir(tmp_path)
+    attachment = tmp_path / "letter.pdf"
+    attachment.write_bytes(b"reference letter")
+    inbox = [_message(n) for n in range(1, 4)]
+    config = _llm_config(tmp_path)
+    config.identity.email = "me@example.org"
+    config.folders.drafts = "/Review"
+    mu = _results_mu(inbox)
+    mu.get_root_maildir.return_value = str(tmp_path)
+    drafts = []
+
+    def index_draft(*, added):
+        parsed = BytesParser(policy=policy.default).parsebytes(Path(added).read_bytes())
+        drafts.append(
+            EmailMessage(
+                path=added,
+                msgid=parsed["Message-ID"],
+                maildir="/Review",
+                subject=parsed["Subject"],
+                flags=["draft"],
+            )
+        )
+
+    mu.queue_reindex.side_effect = index_draft
+    mu.find.side_effect = lambda query, **kwargs: (
+        list(drafts) if query == 'maildir:"/Review"' else list(inbox)
+    )
+    args = {
+        "subject": "Reference letter",
+        "body": "See the attached letter.",
+        "attachments": ["letter.pdf"],
+    }
+    client = FakeClient(
+        [
+            tool_response("create_draft", {**args, "to": "s1@example.org", "reply_to": "m1"}),
+            tool_response("create_draft", {**args, "to": "s2@example.org", "reply_to": "m2"}),
+            text_response("Two drafts saved."),
+        ]
+    )
+    with (
+        patch("bor.app.get_config", return_value=config),
+        patch("bor.tabs.message_index.get_config", return_value=config),
+        patch("bor.app.MuInterface", return_value=mu),
+        patch("bor.llm.session.make_client", return_value=client),
+    ):
+        app = BorApp()
+        async with app.run_test() as pilot:
+            await _settle(pilot, app)
+            await pilot.press("m", "m", "ctrl+d")
+            await _settle(pilot, app)
+            assert isinstance(app.focused, QuestionInput)
+            assert client.requests == []
+            assert "Attached for next question: 2 messages" in str(
+                app.query_one("#llm-status").render()
+            )
+
+            # Searching clears the marks. The attached selection still goes with the question.
+            await pilot.press("alt+0", "i")
+            await _settle(pilot, app)
+            index = app.query_one(MessageIndexWidget)
+            assert not index.marked_messages
+            await pilot.press("ctrl+a")
+            await _settle(pilot, app)
+            _llm_tab(app).query_one(
+                QuestionInput
+            ).value = "Write those emails and attach letter.pdf."
+            await pilot.press("enter")
+            await _settle(pilot, app)
+            request = client.requests[0]
+            sent = request["messages"][1]["content"]
+            assert "Marked messages: none\nAttached messages (2):\nm1 " in sent
+            assert "Subject 1" in sent and "Subject 2" in sent and "Subject 3" not in sent
+            assert not app.llm.attached_messages
+            names = {tool["function"]["name"] for tool in request["tools"]}
+            assert names == {
+                "search_mail",
+                "read_message",
+                "read_thread",
+                "show_results",
+                "create_draft",
+                "write_file",
+                "append_messages",
+            }
+
+            await pilot.press("escape", "u")
+            await _settle(pilot, app)
+            assert len(index.messages) == 2
+            assert len({draft.path for draft in index.messages}) == 2
+            assert len({draft.msgid for draft in index.messages}) == 2
+            for n, draft in enumerate(index.messages, start=1):
+                path = Path(draft.path)
+                assert path.parent == tmp_path / "Review" / "cur"
+                assert path.name.endswith(":2,DS")
+                message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+                assert message["To"] == f"s{n}@example.org"
+                assert message["In-Reply-To"] == f"<id{n}@example.org>"
+                (part,) = message.iter_attachments()
+                assert part.get_filename() == "letter.pdf"
+                assert part.get_payload(decode=True) == b"reference letter"
+
+
+def test_draft_with_missing_or_unnamed_attachment_is_not_saved(tmp_path: Path) -> None:
+    mu = MagicMock()
+    tools = MailTools(mu, MessageHandles(), config=Config())
+    path = tmp_path / "letter.pdf"
+    args = json.dumps(
+        {
+            "to": "recipient@example.org",
+            "subject": "Reference",
+            "body": "See attached.",
+            "attachments": [str(path)],
+        }
+    )
+    assert (
+        "not a readable file" in tools.run("create_draft", args, user_text=f"Attach {path}").content
+    )
+    path.write_bytes(b"letter")
+    assert "must be named" in tools.run("create_draft", args, user_text="Draft a reply.").content
+    assert tools.run("send_message", "{}").error
+    mu.get_root_maildir.assert_not_called()
+    mu.queue_reindex.assert_not_called()
+
+
+async def test_file_tools_write_text_and_append_messages_without_sending_bodies(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "mail notes.md"
+    first, second = _message(1), _message(2)
+    quoted_body = "Original body\n\n> Quoted history"
+    long_body = "x" * 13_000 + "End of long message"
+    mu = _mu([first, second], bodies={first.path: quoted_body, second.path: long_body})
+    tools = _tools(mu)
+    tools.handles.handle_for(first)
+    tools.handles.handle_for(second)
+    client = FakeClient(
+        [
+            tool_response("write_file", {"path": str(path), "text": "# Mail ✓\n"}),
+            tool_response("append_messages", {"path": str(path), "ids": ["m2", "m1", "m2"]}),
+            text_response("Saved two messages."),
+        ]
+    )
+    conversation = Conversation(client, "test/model", "System prompt", tools)
+    request = f'Write a heading and append these messages to "{path}"'
+    events = [event async for event in conversation.ask(request, user_text=request)]
+
+    finished = [event for event in events if isinstance(event, ToolFinished)]
+    assert [event.name for event in finished] == ["write_file", "append_messages"]
+    assert all(not event.result.error for event in finished)
+    assert f"appended 2 messages to {path}" == finished[-1].result.content
+    content = path.read_text(encoding="utf-8")
+    assert content.startswith("# Mail ✓\n")
+    assert content.index("Subject: Subject 2") < content.index("Subject: Subject 1")
+    assert content.count("Subject: Subject 2") == 1
+    assert quoted_body in content and long_body in content
+    assert quoted_body not in repr(client.requests)
+    assert long_body not in repr(client.requests)
+    assert all(call.kwargs["mark_as_read"] is False for call in mu.view.call_args_list)
+
+
+def test_write_file_requires_a_named_path_and_explicit_append_mode(tmp_path: Path) -> None:
+    tools = _tools(MagicMock())
+    path = tmp_path / "notes.txt"
+    args = {"path": str(path), "text": "first"}
+    assert tools.run("write_file", json.dumps(args), user_text="Save the notes.").error
+    assert not path.exists()
+
+    request = f"Write notes to {path}."
+    assert not tools.run("write_file", json.dumps(args), user_text=request).error
+    assert tools.run("write_file", json.dumps({**args, "text": "replace"}), user_text=request).error
+    assert path.read_text() == "first"
+
+    append = {"text": "\nsecond", "append": True}
+    assert not tools.run("write_file", json.dumps({**args, **append}), user_text=request).error
+    assert path.read_text() == "first\nsecond"
+
+    link = tmp_path / "link.txt"
+    link.symlink_to(path)
+    result = tools.run(
+        "write_file", json.dumps({**append, "path": str(link)}), user_text=f"Append to {link}"
+    )
+    assert result.error
+    assert path.read_text() == "first\nsecond"
+
+
+def test_append_messages_leaves_file_intact_when_a_message_cannot_be_read(tmp_path: Path) -> None:
+    first, missing = _message(1), _message(2)
+    tools = _tools(_mu([first]))
+    tools.handles.handle_for(first)
+    tools.handles.handle_for(missing)
+    path = tmp_path / "export.txt"
+    path.write_text("existing text")
+    args = json.dumps({"path": str(path), "ids": ["m1", "m2"]})
+
+    result = tools.run("append_messages", args, user_text=f"Append to {path}")
+
+    assert result.error
+    assert path.read_text() == "existing text"
 
 
 async def test_context_describes_searches_threads_and_results(tmp_path: Path) -> None:

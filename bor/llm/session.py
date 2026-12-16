@@ -1,7 +1,7 @@
 """The app-wide LLM state: the conversation, message handles and transcript.
 
-It lives on the app rather than in the LLM tab, so closing the tab does not
-end the conversation; only Ctrl+N (new conversation) or quitting Bor does.
+It lives on the app rather than in the LLM tab. Ctrl+N and Esc in the idle
+LLM tab clear the conversation.
 """
 
 from __future__ import annotations
@@ -50,7 +50,8 @@ class LLMSession:
         self.mu = mu
         self.config = config
         self.handles = MessageHandles()
-        self.tools = MailTools(mu, self.handles, on_results=self.set_results)
+        self.tools = MailTools(mu, self.handles, on_results=self.set_results, config=config)
+        self.attached_messages: list[EmailMessage] = []
         # The messages the model last showed (Message-IDs), for the index's `k` view.
         # Independent of the conversation: Ctrl+N keeps them, `K` clears them.
         self.results: list[str] = []
@@ -116,13 +117,18 @@ class LLMSession:
     # ------------------------------------------------------------------
     # Questions
 
-    def prepare_question(self, question: str) -> str:
+    def prepare_question(self, question: str, *, use_attachments: bool = True) -> str:
         """The message actually sent: the question with Bor's current context.
 
         Call on the UI thread, when no question is running: it reads the index
         and gives the cursor and marked messages handles the model can use.
         """
-        return question_with_context(question, self._index_context(), datetime.now())
+        context = self._index_context()
+        if use_attachments and self.attached_messages:
+            context.append(f"Attached messages ({len(self.attached_messages)}):")
+            context.extend(self.tools.summary_line(msg) for msg in self.attached_messages)
+            self.attached_messages.clear()
+        return question_with_context(question, context, datetime.now())
 
     def _index_context(self) -> list[str]:
         if self.index_state is None:
@@ -164,4 +170,5 @@ class LLMSession:
         """Forget the conversation, its handles and transcript (history stays)."""
         self._conversation = None
         self.handles.clear()
+        self.attached_messages.clear()
         self.transcript.clear()

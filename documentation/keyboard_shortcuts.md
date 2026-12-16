@@ -89,14 +89,16 @@ In the search prompt:
 
 | Key | Action |
 |-----|--------|
-| Q | Open the LLM tab (or switch to it) to ask about your mail |
+| Ctrl+A | Open or switch to the LLM tab |
+| Ctrl+D | Open the LLM tab and attach the marked messages to your next question |
 | K | Show the LLM results: the messages the model last picked for a search or summary |
 | Shift+K | Clear the LLM results (and return to the previous search) |
 | Ctrl+S | Ask the LLM to summarize the marked messages and say which need a reply (the message under the cursor if none is marked) |
 
 Every question also tells the model what the index shows, the message under the
 cursor and the messages marked with `M`, so you can ask about "this message" or
-"the marked ones" from the LLM tab too.
+"the marked ones" from the LLM tab too. Ctrl+D keeps the selection you attached
+even if you change the index view before asking.
 
 The LLM results stay until cleared or replaced by the model's next set; other
 searches and folders (`S`, `I`/`O`/`U`) leave them in place for the next `K`.
@@ -248,8 +250,22 @@ closes the Sync tab automatically. On failure the tab stays open with the output
 
 ## LLM Tab
 
-Ask questions about your mail; the model searches and reads it (read-only) and
-answers in the tab. See the `[llm]` section in [configuration.md](configuration.md).
+Ask questions about your mail or request drafts. For example, mark several
+reference requests, press Ctrl+D, and type `Write replies to those emails and
+attach letter.pdf to each.` Relative paths are resolved from the directory
+where Bor is running. Use an absolute path or a path starting with `~/` for a
+file elsewhere.
+
+Once the assistant saves the drafts, return to the index and press `u`.
+Select each draft and press `e` to review it in compose, then send it manually
+with Ctrl+L, L. See the `[llm]` section in [configuration.md](configuration.md).
+
+You can ask the assistant to write text to a new file or append to an existing
+file. Include the destination path in your request, for example `Summarize this
+thread and save the summary to thread-summary.md.` For a direct export, mark
+messages, press Ctrl+D, and ask `Append these messages to mail-export.txt.`
+The export copies headers and plain-text bodies locally, including quoted text
+and attachment names.
 
 | Key | Action |
 |-----|--------|
@@ -257,14 +273,14 @@ answers in the tab. See the `[llm]` section in [configuration.md](configuration.
 | ↑ / ↓ | Browse earlier questions |
 | Ctrl+K | Delete to end of line (copied to clipboard) |
 | PageUp / PageDown | Scroll the conversation |
-| Esc | Cancel the question being answered; otherwise return to the index (closing the tab if the conversation is empty) |
+| Esc | Cancel a running question. When idle, clear the conversation and close the tab |
+| Alt+0 | Switch to the message index and keep the conversation open |
 | Ctrl+N | Start a new conversation |
 
 Each step the model takes (a search, reading a message or a thread, publishing
 a result set for `K` in the index) is shown as a dim line, followed by the
 answer and its token use and cost. You can switch
 to other tabs while it works; a notification says when the answer is ready.
-The conversation lasts until `Ctrl+N` or quitting Bor (closing the tab keeps it).
 
 ## Tips
 

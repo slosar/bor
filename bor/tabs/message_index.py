@@ -434,7 +434,8 @@ class MessageIndexWidget(BaseTab):
         Binding("o", "show_archive", "Archive"),
         Binding("u", "show_drafts", "Drafts"),
         Binding("l", "sync", "Sync"),
-        Binding("q", "open_llm", "Ask LLM"),
+        Binding("ctrl+a", "open_llm", "Ask LLM"),
+        Binding("ctrl+d", "attach_marked_to_llm", "Attach Marked to LLM"),
         Binding("k", "show_llm_results", "LLM Results"),
         Binding("K", "clear_llm_results", "Clear LLM Results", show=False),
         Binding("ctrl+s", "summarize_marked", "Summarize Marked"),
@@ -905,6 +906,11 @@ class MessageIndexWidget(BaseTab):
         """Switch to the LLM tab."""
         self.bor_app.open_llm()
 
+    def action_attach_marked_to_llm(self) -> None:
+        """Attach a snapshot of the marks to the next question."""
+        _, _, marked = self.llm_view_state()
+        self.bor_app.open_llm(attached_messages=marked)
+
     async def action_refresh(self) -> None:
         """Refresh the message index (re-run current search after mu index)."""
         status = self.query_one("#status-label", Label)
@@ -1153,7 +1159,7 @@ class MessageIndexWidget(BaseTab):
     async def action_show_llm_results(self) -> None:
         """k: show the messages the LLM last picked."""
         if not self.bor_app.llm.results:
-            self.app.notify("No LLM results yet. Press Q to ask.", markup=False)
+            self.app.notify("No LLM results yet. Press Ctrl+A to ask.", markup=False)
             return
         await self.show_llm_results()
 

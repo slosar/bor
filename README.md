@@ -29,7 +29,7 @@ Bor uses [mu](https://djcbsoftware.nl/code/mu/) for email access under the hood 
 - **Tab-based workflow** 
 - **Configurable** via TOML configuration file
 - **HTML email support** via html2text rendering
-- **LLM mail search** (optional): ask questions about your mail in plain language; the model searches and reads it through mu (read-only) via any OpenAI-compatible API such as OpenRouter
+- **LLM mail assistant** (optional): search and summarize mail, and save drafts with attachments for manual sending. Uses an OpenAI-compatible API such as OpenRouter
 
 ## Requirements
 
@@ -146,7 +146,8 @@ bor
 | T | Toggle threading |
 | Ctrl+T | Show thread |
 | L | Sync |
-| Q | Ask the LLM about your mail |
+| Ctrl+A | Open the LLM tab |
+| Ctrl+D | Attach marked messages to the next LLM question |
 | K / Shift+K | Show / clear the messages the LLM picked |
 | Ctrl+S | LLM: summarize the marked messages |
 | Z | Undo move |
@@ -249,7 +250,7 @@ bor/
 │   ├── conversation.py  # Tool-calling loop over an OpenAI-compatible API
 │   ├── prompt.py     # System prompt and per-question context
 │   ├── session.py    # App-wide LLM state
-│   └── tools.py      # Read-only mail tools (search, read, thread)
+│   └── tools.py      # Mail tools (search, read, draft)
 └── tabs/
     ├── __init__.py
     ├── base.py       # Base tab class

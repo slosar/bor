@@ -1,20 +1,25 @@
-"""Read-only mail tools the LLM can call: search and read messages through mu.
+"""Mail and local file tools the LLM can call.
 
 Every tool runs on a worker thread (they spawn mu or parse whole messages) and
 returns a `ToolResult`: the text the model sees plus a one-line summary for
-the transcript. Nothing here changes the mailbox; reading a message does not
-mark it read.
+the transcript. Reading a message leaves its flags intact.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+from bor.config import Config
+from bor.mail import bracketed_msgids, build_message, compose_references, save_to_maildir
 from bor.mu import EmailAddress, EmailMessage, MuInterface
 
 SEARCH_DEFAULT_LIMIT = 50
@@ -164,7 +169,73 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": (
+                "Write text as UTF-8 to a user-specified local file. Creates a new file by "
+                "default. Set append to true to add text to an existing file or create it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path exactly as the user typed it"},
+                    "text": {"type": "string", "description": "Text to write, including newlines"},
+                    "append": {"type": "boolean", "default": False},
+                },
+                "required": ["path", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "append_messages",
+            "description": (
+                "Append mail headers and complete plain-text bodies directly to a user-specified "
+                "local file in the supplied order. Creates the file if missing. The tool returns "
+                "a count, so there is no need to read or reproduce message bodies yourself."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path exactly as the user typed it"},
+                    "ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["path", "ids"],
+            },
+        },
+    },
 ]
+
+DRAFT_DEFINITION = {
+    "type": "function",
+    "function": {
+        "name": "create_draft",
+        "description": (
+            "Save one new, unsent message to Bor's Drafts for the user to review and send. "
+            "Use once per requested draft. For a reply, read the source message first."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string", "description": "Comma-separated recipient addresses"},
+                "cc": {"type": "string", "description": "Comma-separated CC addresses"},
+                "bcc": {"type": "string", "description": "Comma-separated BCC addresses"},
+                "subject": {"type": "string"},
+                "body": {"type": "string", "description": "Complete plain-text message body"},
+                "reply_to": {"type": "string", "description": "Handle of the message being replied to"},
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Local file paths exactly as supplied in the user's request",
+                },
+            },
+            "required": ["to", "subject", "body"],
+        },
+    },
+}
 
 # Called with (message-IDs, title) when the model publishes a result set
 ResultsCallback = Callable[[list[str], str], None]
@@ -174,11 +245,17 @@ class MailTools:
     """Carries out the model's tool calls against mu."""
 
     def __init__(
-        self, mu: MuInterface, handles: MessageHandles, on_results: ResultsCallback | None = None
+        self,
+        mu: MuInterface,
+        handles: MessageHandles,
+        on_results: ResultsCallback | None = None,
+        *,
+        config: Config | None = None,
     ) -> None:
         self.mu = mu
         self.handles = handles
         self.on_results = on_results
+        self.config = config
         self._handlers: dict[str, Callable[[dict[str, Any]], ToolResult]] = {
             "search_mail": self._search_mail,
             "read_message": self._read_message,
@@ -189,9 +266,9 @@ class MailTools:
     @property
     def definitions(self) -> list[dict[str, Any]]:
         """Tool schemas to send with each request."""
-        return TOOL_DEFINITIONS
+        return [*TOOL_DEFINITIONS, DRAFT_DEFINITION] if self.config else TOOL_DEFINITIONS
 
-    def run(self, name: str, arguments: str) -> ToolResult:
+    def run(self, name: str, arguments: str, *, user_text: str = "") -> ToolResult:
         """Run one tool call. Blocking: call it from a worker thread.
 
         Never raises: problems become an error result the model can react to.
@@ -202,10 +279,16 @@ class MailTools:
             return _error(f"{name}: arguments are not valid JSON ({e})")
         if not isinstance(args, dict):
             return _error(f"{name}: arguments must be a JSON object")
-        handler = self._handlers.get(name)
-        if handler is None:
-            return _error(f"Unknown tool {name!r}")
         try:
+            if name == "create_draft" and self.config is not None:
+                return self._create_draft(args, self.config, user_text)
+            if name == "write_file":
+                return self._write_file(args, user_text)
+            if name == "append_messages":
+                return self._append_messages(args, user_text)
+            handler = self._handlers.get(name)
+            if handler is None:
+                return _error(f"Unknown tool {name!r}")
             return handler(args)
         except ToolError as e:
             return _error(f"{name}: {e}")
@@ -214,6 +297,69 @@ class MailTools:
 
     # ------------------------------------------------------------------
     # Tools
+
+    def _write_file(self, args: dict[str, Any], user_text: str) -> ToolResult:
+        path = _requested_path(args.get("path"), user_text, "output")
+        body = args.get("text")
+        append = args.get("append", False)
+        if not isinstance(body, str) or not isinstance(append, bool):
+            raise ToolError("text must be a string and append must be a boolean")
+        _write_text(path, body, append=append)
+        label = f"{'appended to' if append else 'wrote'} file: {path}"
+        return ToolResult(label, label)
+
+    def _append_messages(self, args: dict[str, Any], user_text: str) -> ToolResult:
+        path = _requested_path(args.get("path"), user_text, "output")
+        ids = args.get("ids")
+        if not isinstance(ids, list) or not ids:
+            raise ToolError("ids must be a nonempty list of message handles")
+        messages = dict(self._resolve(handle) for handle in ids)
+        parts = []
+        for msg in messages.values():
+            full = self._view(msg)
+            headers = self._headers(msg, full)
+            body = message_body_text(full, keep_quoted=True)
+            parts.append(f"\n\n---\n\n{headers}\n\n{body}\n")
+        _write_text(path, "".join(parts), append=True)
+        label = f"appended {_count(len(messages))} to {path}"
+        return ToolResult(label, label)
+
+    def _create_draft(self, args: dict[str, Any], config: Config, user_text: str) -> ToolResult:
+        fields = {}
+        for field in ("to", "cc", "bcc", "subject", "body"):
+            value = args.get(field, "")
+            if not isinstance(value, str) or (field != "body" and ("\r" in value or "\n" in value)):
+                raise ToolError(f"invalid {field}")
+            fields[field] = value
+        if not fields["to"].strip() or "subject" not in args or "body" not in args:
+            raise ToolError("to, subject and body are required")
+
+        paths = args.get("attachments", [])
+        if not isinstance(paths, list) or any(not isinstance(path, str) or not path for path in paths):
+            raise ToolError("attachments must be a list of local file paths")
+        attachments = []
+        for path in paths:
+            attachment = _requested_path(path, user_text, "attachment")
+            if not attachment.is_file():
+                raise ToolError(f"attachment is not a readable file: {path}")
+            attachments.append(attachment)
+
+        threading = ("", "")
+        if args.get("reply_to"):
+            _, parent = self._resolve(args["reply_to"])
+            parent_ids = bracketed_msgids(parent.msgid)
+            if not parent_ids:
+                raise ToolError("the message being replied to has no Message-ID")
+            threading = (parent_ids[0], compose_references(parent))
+
+        msg = build_message(config.identity, **fields, attachments=attachments, threading=threading)
+        if not msg["To"]:
+            raise ToolError("a recipient address is required")
+        save_to_maildir(self.mu, config.folders.drafts, msg, draft=True)
+        label = f'draft saved: "{fields["subject"]}" to {fields["to"]}'
+        if attachments:
+            label += f" ({len(attachments)} attached)"
+        return ToolResult(f"{label}. The user can open Drafts with u.", label)
 
     def _search_mail(self, args: dict[str, Any]) -> ToolResult:
         query = str(args.get("query", "")).strip()
@@ -243,7 +389,7 @@ class MailTools:
         full = self._view(msg)
         body = message_body_text(full, keep_quoted=include_quoted)
         body = _cap(body, MESSAGE_MAX_CHARS)
-        content = f"{self._headers(handle, msg, full)}\n\n{body}"
+        content = f"Message {handle}\n{self._headers(msg, full)}\n\n{body}"
         return ToolResult(content, f"read: {_describe(msg)}")
 
     def _read_thread(self, args: dict[str, Any]) -> ToolResult:
@@ -333,14 +479,15 @@ class MailTools:
             ]
         )
 
-    def _headers(self, handle: str, msg: EmailMessage, full: EmailMessage) -> str:
+    def _headers(self, msg: EmailMessage, full: EmailMessage) -> str:
         lines = [
-            f"Message {handle}",
             f"From: {_address(full.from_addr)}",
             f"To: {_addresses(full.to_addrs)}",
         ]
         if full.cc_addrs:
             lines.append(f"Cc: {_addresses(full.cc_addrs)}")
+        if full.reply_to_addr:
+            lines.append(f"Reply-To: {_address(full.reply_to_addr)}")
         lines += [
             f"Date: {_format_date(full.date or msg.date)}",
             f"Subject: {full.subject or msg.subject}",
@@ -362,6 +509,32 @@ class MailTools:
                 + (f" | organizer {event.organizer}" if event.organizer else "")
             )
         return "\n".join(lines)
+
+
+def _requested_path(value: Any, user_text: str, purpose: str) -> Path:
+    """Resolve paths named in the typed request, excluding mail and tool output."""
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{purpose} path must be a nonempty string")
+    if not re.search(
+        rf"""(?:^|[\s`'"(]){re.escape(value)}(?=$|[\s`'",;:!?)]|\.(?=\s|$))""", user_text
+    ):
+        raise ToolError(f"{purpose} path must be named in the user's request: {value}")
+    return Path(value).expanduser()
+
+
+def _write_text(path: Path, text: str, *, append: bool) -> None:
+    data = text.encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    flags |= os.O_APPEND if append else os.O_EXCL
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError as e:
+        raise ToolError(f"{path} already exists. Use append to add to it.") from e
+    with os.fdopen(fd, "wb") as file:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ToolError(f"output path must be a regular file: {path}")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        file.write(data)
 
 
 def message_body_text(msg: EmailMessage, keep_quoted: bool = False) -> str:

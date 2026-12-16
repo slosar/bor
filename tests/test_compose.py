@@ -8,6 +8,7 @@ import pytest
 
 import bor.tabs.compose as compose_module
 from bor.editing import kill_input_line, kill_text_line, normalize_newlines
+from bor.mail import attachment_part, bracketed_msgids, compose_references
 from bor.mu import EmailAddress, EmailMessage
 from bor.tabs.compose import AddressInput, ComposeTextArea, ComposeWidget, FilePathInput
 
@@ -16,7 +17,7 @@ def test_compose_references_appends_parent_msgid() -> None:
     """Ensure References include prior chain plus parent message id."""
     parent = EmailMessage(msgid="<parent@id>", references=["<root@id>"])
 
-    references = ComposeWidget._compose_references(parent)
+    references = compose_references(parent)
 
     assert references == "<root@id> <parent@id>"
 
@@ -25,7 +26,7 @@ def test_compose_references_handles_empty_chain() -> None:
     """When no existing references, include only the parent id."""
     parent = EmailMessage(msgid="<parent@id>", references=[])
 
-    references = ComposeWidget._compose_references(parent)
+    references = compose_references(parent)
 
     assert references == "<parent@id>"
 
@@ -34,7 +35,7 @@ def test_compose_references_deduplicates_ids() -> None:
     """Do not duplicate ids already present in the chain."""
     parent = EmailMessage(msgid="<parent@id>", references=["<parent@id>", "<root@id>"])
 
-    references = ComposeWidget._compose_references(parent)
+    references = compose_references(parent)
 
     assert references == "<parent@id> <root@id>"
 
@@ -43,7 +44,7 @@ def test_compose_references_brackets_bare_message_ids() -> None:
     """mu.view() strips <> from Message-IDs; References must restore them."""
     parent = EmailMessage(msgid="parent@id", references=["<root@id>", "mid@id"])
 
-    references = ComposeWidget._compose_references(parent)
+    references = compose_references(parent)
 
     assert references == "<root@id> <mid@id> <parent@id>"
 
@@ -52,15 +53,15 @@ def test_compose_references_splits_unspaced_ids_and_dedupes() -> None:
     """Message-IDs may be run together; bare and bracketed forms are the same ID."""
     parent = EmailMessage(msgid="parent@id", references=["<root@id><parent@id>"])
 
-    references = ComposeWidget._compose_references(parent)
+    references = compose_references(parent)
 
     assert references == "<root@id> <parent@id>"
 
 
 def test_bracketed_msgids() -> None:
-    assert compose_module._bracketed_msgids("a@x") == ["<a@x>"]
-    assert compose_module._bracketed_msgids(" <a@x> ") == ["<a@x>"]
-    assert compose_module._bracketed_msgids("") == []
+    assert bracketed_msgids("a@x") == ["<a@x>"]
+    assert bracketed_msgids(" <a@x> ") == ["<a@x>"]
+    assert bracketed_msgids("") == []
 
 
 def test_compose_widget_does_not_bind_ctrl_a_to_attach() -> None:
@@ -754,7 +755,7 @@ def test_attachment_part_round_trips_filename_and_type(
     path = tmp_path / name
     path.write_bytes(b"data")
     msg = MIMEMultipart("mixed")
-    msg.attach(ComposeWidget._attachment_part(path))
+    msg.attach(attachment_part(path))
 
     parsed = BytesParser(policy=policy.default).parsebytes(msg.as_bytes())
     part = next(parsed.iter_attachments())
@@ -766,4 +767,4 @@ def test_attachment_part_round_trips_filename_and_type(
 
 def test_unreadable_attachment_raises(tmp_path: Path) -> None:
     with pytest.raises(OSError, match="Cannot read attachment .*gone.pdf"):
-        ComposeWidget._attachment_part(tmp_path / "gone.pdf")
+        attachment_part(tmp_path / "gone.pdf")
