@@ -10,6 +10,18 @@ A few years ago I switched away from emacs to VSCode and with the advent of AI c
 
 Bor uses [mu](https://djcbsoftware.nl/code/mu/) for email access under the hood and [Textual](https://textual.textualize.io/) for the user interface.
 
+## Search, summarize, and draft with Bor’s LLM assistant
+
+Ask a question in plain language and follow the assistant’s searches in the terminal. Press **K** in the message index to open the messages it found.
+
+![Bor’s LLM assistant searches email for holiday parties and summarizes the results in a table](documentation/screenshots/borllm.png)
+
+- **Summarize threads and selected messages.** Press **Ctrl+A** to ask about the current message or its thread, or **Ctrl+S** to summarize marked messages.
+- **Draft replies with attachments.** Mark messages and press **Ctrl+D** to give the assistant your selection. Open **Drafts** with **U** to review and send each reply yourself.
+- **Save summaries and export mail.** Ask for a Markdown summary at a local path, or export selected message headers and bodies directly to a text file.
+
+The assistant is optional. Install it with `pip install 'bormail[llm]'` and configure an OpenAI-compatible provider such as OpenRouter. [LLM setup instructions](documentation/configuration.md#llm)
+
 ## Some screenshots
 
 ### Message index
@@ -29,7 +41,6 @@ Bor uses [mu](https://djcbsoftware.nl/code/mu/) for email access under the hood 
 - **Tab-based workflow** 
 - **Configurable** via TOML configuration file
 - **HTML email support** via html2text rendering
-- **LLM mail assistant** (optional): search and summarize mail, and save drafts with attachments for manual sending. Uses an OpenAI-compatible API such as OpenRouter
 
 ## Requirements
 
