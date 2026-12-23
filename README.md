@@ -18,6 +18,7 @@ Ask a question in plain language and follow the assistant’s searches in the te
 
 - **Summarize threads and selected messages.** Press **Ctrl+A** to ask about the current message or its thread, or **Ctrl+S** to summarize marked messages.
 - **Draft replies with attachments.** Mark messages and press **Ctrl+D** to give the assistant your selection. Open **Drafts** with **U** to review and send each reply yourself.
+- **Read local text files.** Ask the assistant to extract addresses or other information from a Markdown file at a path you provide.
 - **Save summaries and export mail.** Ask for a Markdown summary at a local path, or export selected message headers and bodies directly to a text file.
 
 The assistant is optional. Install it with `pip install 'bormail[llm]'` and configure an OpenAI-compatible provider such as OpenRouter. [LLM setup instructions](documentation/configuration.md#llm)

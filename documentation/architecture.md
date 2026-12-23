@@ -120,12 +120,14 @@ normalization.
 
 ### bor/llm/
 
-The LLM assistant. Nothing here imports Textual widgets except lazily, and
-nothing changes the mailbox.
+The LLM assistant. Nothing here imports Textual widgets except lazily; mailbox
+changes are limited to saving drafts.
 
 - `tools.py` - `MailTools`: `search_mail`, `read_message`, `read_thread` and
-  `show_results` over `MuInterface`, in OpenAI function-calling format.
-  `show_results` publishes a set of Message-IDs through a callback to the
+  `show_results` over `MuInterface`; `create_draft` for unsent replies; and
+  `read_file`, `write_file` and `append_messages` for user-named local files,
+  in OpenAI function-calling format. `show_results` publishes a set of Message-IDs
+  through a callback to the
   session; the index shows them with `K`. They run on worker threads,
   return text for the model plus a one-line summary for the transcript, never
   raise, and read with `view(mark_as_read=False)`. `MessageHandles` gives the

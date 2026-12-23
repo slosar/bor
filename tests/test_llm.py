@@ -31,6 +31,7 @@ from bor.llm.conversation import (  # noqa: E402
 )
 from bor.llm.prompt import build_system_prompt  # noqa: E402
 from bor.llm.tools import (  # noqa: E402
+    FILE_MAX_CHARS,
     HISTORY_MARKER,
     QUOTE_MARKER,
     MailTools,
@@ -913,6 +914,7 @@ async def test_ctrl_d_attaches_a_snapshot_and_saves_separate_drafts(
                 "read_thread",
                 "show_results",
                 "create_draft",
+                "read_file",
                 "write_file",
                 "append_messages",
             }
@@ -954,6 +956,57 @@ def test_draft_with_missing_or_unnamed_attachment_is_not_saved(tmp_path: Path) -
     assert tools.run("send_message", "{}").error
     mu.get_root_maildir.assert_not_called()
     mu.queue_reindex.assert_not_called()
+
+
+async def test_read_file_sends_named_markdown_to_the_model(tmp_path: Path) -> None:
+    path = tmp_path / "recipients.md"
+    markdown = "# Recipients\n\n- Alice <alice@example.org>\n- Bob <bob@example.org>\n"
+    path.write_text(markdown, encoding="utf-8")
+    client = FakeClient(
+        [
+            tool_response("read_file", {"path": str(path)}),
+            text_response("Alice and Bob."),
+        ]
+    )
+    conversation = Conversation(client, "test/model", "System prompt", _tools(_mu()))
+    request = f"Read {path} and list the recipients."
+
+    events = [event async for event in conversation.ask(request, user_text=request)]
+
+    finished = next(event for event in events if isinstance(event, ToolFinished))
+    assert finished.name == "read_file"
+    assert not finished.result.error
+    assert finished.result.content == markdown
+    assert finished.result.summary == f"read file: {path}"
+    assert client.requests[1]["messages"][-1] == {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": markdown,
+    }
+    assert conversation.messages[-1] == {"role": "assistant", "content": "Alice and Bob."}
+
+
+def test_read_file_requires_a_named_utf8_file_and_caps_content(tmp_path: Path) -> None:
+    tools = _tools(MagicMock())
+    path = tmp_path / "notes.md"
+    args = json.dumps({"path": str(path)})
+
+    unnamed = tools.run("read_file", args, user_text="Read my notes.")
+    assert unnamed.error and "must be named" in unnamed.content
+
+    missing = tools.run("read_file", args, user_text=f"Read {path}")
+    assert missing.error and "cannot read" in missing.content
+
+    path.write_bytes(b"\xff")
+    binary = tools.run("read_file", args, user_text=f"Read {path}")
+    assert binary.error and "UTF-8" in binary.content
+
+    path.write_text("x" * FILE_MAX_CHARS + "not shown", encoding="utf-8")
+    capped = tools.run("read_file", args, user_text=f"Read {path}")
+    assert not capped.error
+    assert capped.content == (
+        "x" * FILE_MAX_CHARS + f"\n[… file truncated at {FILE_MAX_CHARS} characters]"
+    )
 
 
 async def test_file_tools_write_text_and_append_messages_without_sending_bodies(

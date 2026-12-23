@@ -27,6 +27,7 @@ SEARCH_MAX_LIMIT = 200
 MESSAGE_MAX_CHARS = 12_000
 THREAD_MAX_CHARS = 40_000
 THREAD_MAX_MESSAGES = 40
+FILE_MAX_CHARS = 40_000
 # Below this, a per-message share of the thread budget is too small to be useful
 THREAD_MIN_CHARS_PER_MESSAGE = 1_500
 
@@ -172,6 +173,23 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "read_file",
+            "description": (
+                "Read a UTF-8 text file at a user-specified local path. Use this for "
+                "Markdown and other text files the user asks about."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path exactly as the user typed it"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "write_file",
             "description": (
                 "Write text as UTF-8 to a user-specified local file. Creates a new file by "
@@ -282,6 +300,8 @@ class MailTools:
         try:
             if name == "create_draft" and self.config is not None:
                 return self._create_draft(args, self.config, user_text)
+            if name == "read_file":
+                return self._read_file(args, user_text)
             if name == "write_file":
                 return self._write_file(args, user_text)
             if name == "append_messages":
@@ -297,6 +317,10 @@ class MailTools:
 
     # ------------------------------------------------------------------
     # Tools
+
+    def _read_file(self, args: dict[str, Any], user_text: str) -> ToolResult:
+        path = _requested_path(args.get("path"), user_text, "input")
+        return ToolResult(_read_text(path), f"read file: {path}")
 
     def _write_file(self, args: dict[str, Any], user_text: str) -> ToolResult:
         path = _requested_path(args.get("path"), user_text, "output")
@@ -520,6 +544,24 @@ def _requested_path(value: Any, user_text: str, purpose: str) -> Path:
     ):
         raise ToolError(f"{purpose} path must be named in the user's request: {value}")
     return Path(value).expanduser()
+
+
+def _read_text(path: Path) -> str:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        raise ToolError(f"cannot read {path}: {e.strerror}") from e
+    with os.fdopen(fd, "r", encoding="utf-8") as file:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ToolError(f"input path must be a regular file: {path}")
+        try:
+            text = file.read(FILE_MAX_CHARS + 1)
+        except UnicodeDecodeError as e:
+            raise ToolError(f"input path must be a UTF-8 text file: {path}") from e
+    if len(text) <= FILE_MAX_CHARS:
+        return text
+    return text[:FILE_MAX_CHARS].rstrip() + f"\n[… file truncated at {FILE_MAX_CHARS} characters]"
 
 
 def _write_text(path: Path, text: str, *, append: bool) -> None:
